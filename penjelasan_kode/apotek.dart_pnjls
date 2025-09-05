@@ -338,5 +338,3 @@ String _secondaryText(ResourceConfig rc, Map<String, dynamic> item) { ... }
 * **Struk** khusus untuk penjualan.
 
 ---
-
-Mau aku bikinin **diagram alur data** (misalnya flow dari klik tombol → form → API → cache → UI) biar lebih gampang kamu visualisasikan?
