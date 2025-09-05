@@ -1,0 +1,342 @@
+## 📦 Bagian Import
+
+```dart
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:google_fonts/google_fonts.dart';
+import 'package:http/http.dart' as http;
+```
+
+* `import 'dart:convert';` → bawaan Dart, dipakai untuk **mengubah JSON ⇄ Map/List** (misalnya respon API).
+* `import 'package:flutter/material.dart';` → pustaka utama Flutter untuk **UI berbasis Material Design**.
+* `import 'package:google_fonts/google_fonts.dart';` → untuk memakai **font custom** (misalnya Nunito, Roboto) dari Google Fonts.
+* `import 'package:http/http.dart' as http;` → pustaka HTTP client, dipakai untuk **GET, POST, PUT, DELETE ke API Laravel**.
+
+---
+
+## ⚙️ Bagian Konfigurasi (Config)
+
+### Enum FieldType
+
+```dart
+enum FieldType { text, number, datetime }
+```
+
+* `enum` → tipe khusus berisi nilai terbatas.
+* `FieldType` → mendefinisikan jenis input di form:
+
+  * `text` → input teks biasa
+  * `number` → input angka
+  * `datetime` → input tanggal/waktu
+
+### Class FieldConfig
+
+```dart
+class FieldConfig {
+  final String key;        
+  final String label;      
+  final FieldType type;    
+  final bool readOnly;     
+  FieldConfig(this.key, this.label, this.type, {this.readOnly = false});
+}
+```
+
+* `key` → nama kolom di database/API (contoh: `"nama"`, `"harga"`).
+* `label` → teks label yang muncul di form UI.
+* `type` → pakai enum `FieldType` tadi, menentukan input text/number/datetime.
+* `readOnly` → true kalau field tidak boleh diubah manual (contoh: log otomatis).
+* Konstruktor → wajib isi `key`, `label`, `type`, opsional `readOnly`.
+
+### Class ResourceConfig
+
+```dart
+class ResourceConfig {
+  final String title;      
+  final String endpoint;   
+  final String idKey;      
+  final IconData icon;     
+  final List<FieldConfig> fields;
+  final bool creatable;
+  final bool updatable;
+  final bool deletable;
+```
+
+* `title` → judul tab (contoh: `"Pasien"`, `"Obat"`).
+* `endpoint` → path API Laravel (misalnya `api/pasien`).
+* `idKey` → nama kolom primary key di tabel (contoh: `id_pasien`).
+* `icon` → ikon tab (dari `Icons.*`).
+* `fields` → daftar `FieldConfig` yang menentukan field input.
+* `creatable`, `updatable`, `deletable` → hak CRUD, default `true`.
+
+Konstruktor `const ResourceConfig({...})` memastikan properti bisa diisi saat deklarasi.
+
+---
+
+## 📋 Definisi Semua Resource
+
+```dart
+final List<ResourceConfig> resources = [
+  ResourceConfig(
+    title: "Pasien",
+    endpoint: "pasien",
+    idKey: "id_pasien",
+    icon: Icons.person,
+    fields: [
+      FieldConfig("nama", "Nama", FieldType.text),
+      FieldConfig("alamat", "Alamat", FieldType.text),
+      FieldConfig("no_hp", "No. HP", FieldType.text),
+    ],
+  ),
+  ...
+];
+```
+
+* Ini adalah **daftar semua tabel di ERD apotek**: pasien, kasir, distributor, obat, pembelian, detail\_pembelian, penjualan, detail\_penjualan, log\_stok.
+* Setiap resource punya **aturan field** sendiri.
+* `Log Stok` → tidak bisa `create`, `update`, `delete` karena otomatis dari backend.
+
+---
+
+## 📱 Bagian UI + Logic
+
+### Widget ApotekPage
+
+```dart
+class ApotekPage extends StatefulWidget {
+  final String baseUrl;
+  const ApotekPage({super.key, required this.baseUrl});
+
+  @override
+  State<ApotekPage> createState() => _ApotekPageState();
+}
+```
+
+* `StatefulWidget` karena ada data yang berubah (list, loading).
+* `baseUrl` → alamat server Laravel, dikirim dari luar (misalnya `http://10.0.2.2:8000`).
+* `_ApotekPageState` → logika halaman.
+
+---
+
+### State \_ApotekPageState
+
+```dart
+class _ApotekPageState extends State<ApotekPage> with TickerProviderStateMixin {
+  late final TabController _tabController;
+  final Map<String, List> _cache = {};
+  bool _loading = false;
+```
+
+* `TabController` → untuk navigasi antar tab (Pasien, Kasir, dst).
+* `_cache` → menyimpan hasil API per resource (biar tidak fetch ulang).
+* `_loading` → untuk indikator loading (LinearProgressIndicator).
+
+---
+
+### initState
+
+```dart
+@override
+void initState() {
+  super.initState();
+  _tabController = TabController(length: resources.length, vsync: this);
+  _tabController.addListener(() {
+    if (_tabController.indexIsChanging) return;
+    _fetchCurrent();
+  });
+  _fetchCurrent();
+}
+```
+
+* `TabController` dibuat sesuai jumlah `resources`.
+* Listener → tiap pindah tab, otomatis panggil API untuk tab itu.
+* Awal buka, auto load tab pertama.
+
+---
+
+### Getter current
+
+```dart
+ResourceConfig get current => resources[_tabController.index];
+```
+
+* Ambil `ResourceConfig` dari tab yang sedang aktif.
+
+---
+
+### Fetch API
+
+```dart
+Future<void> _fetchList(ResourceConfig rc) async {
+  setState(() => _loading = true);
+  final url = Uri.parse("${widget.baseUrl}/api/${rc.endpoint}");
+  final res = await http.get(url);
+  setState(() => _loading = false);
+
+  if (res.statusCode == 200) {
+    final data = jsonDecode(res.body);
+    if (data is List) {
+      _cache[rc.title] = data;
+    } else if (data is Map && data["data"] is List) {
+      _cache[rc.title] = List.from(data["data"]);
+    } else {
+      _cache[rc.title] = [];
+    }
+  } else {
+    _showSnack("Gagal load ${rc.title} (${res.statusCode})", isErr: true);
+  }
+}
+```
+
+* Ambil data via `GET`.
+* Kalau `statusCode == 200` → parse JSON.
+
+  * Bisa berupa list langsung.
+  * Bisa berupa object dengan `data` (Laravel pagination).
+* Simpan ke `_cache`.
+* Kalau gagal → tampilkan snackbar error.
+
+---
+
+### Create, Update, Delete
+
+* `_createItem` → POST ke API, setelah sukses reload list, lalu redirect otomatis (contoh: setelah tambah pasien → redirect ke form penjualan).
+* `_updateItem` → PUT ke API lalu reload list.
+* `_deleteItem` → DELETE ke API lalu reload list.
+
+Semua operasi CRUD kasih feedback snackbar.
+
+---
+
+### Form Dinamis
+
+```dart
+void _showFormDialog(ResourceConfig rc, {Map<String, dynamic>? existing}) {
+```
+
+* Dipakai untuk **tambah/edit** data.
+* Bikin `TextEditingController` untuk setiap `FieldConfig`.
+* Kalau tipe `datetime`, buka date picker.
+* Submit → build `payload` (Map\<String,dynamic>) → POST/PUT ke API.
+
+---
+
+### Ikon untuk Field
+
+```dart
+IconData _iconForField(FieldConfig f) {
+  switch (f.key) {
+    case "nama": return Icons.label;
+    ...
+  }
+}
+```
+
+* Memberikan ikon default sesuai `key` (contoh: `no_hp` → `Icons.phone`).
+
+---
+
+### Tampilkan Struk Penjualan
+
+```dart
+void _showStruk(Map<String, dynamic> penjualan, List<Map<String, dynamic>> details) {
+```
+
+* Hitung total dari `jumlah × harga_jual`.
+* Tampilkan dialog sederhana berisi daftar obat + total harga.
+
+---
+
+### Build Widget
+
+```dart
+@override
+Widget build(BuildContext context) {
+  final list = _cache[current.title] ?? [];
+
+  return Scaffold(
+    appBar: AppBar(
+      title: Text(current.title, style: GoogleFonts.nunito(...)),
+      bottom: TabBar(controller: _tabController, ...),
+    ),
+    floatingActionButton: current.creatable ? FloatingActionButton.extended(...) : null,
+    body: Stack(
+      children: [
+        RefreshIndicator(
+          onRefresh: _fetchCurrent,
+          child: list.isEmpty && !_loading
+            ? ListView(children:[... "Data kosong"...])
+            : ListView.builder(
+                itemCount: list.length,
+                itemBuilder: (_, i) {
+                  final item = list[i] as Map<String, dynamic>;
+                  return Card(
+                    child: ListTile(
+                      leading: CircleAvatar(...),
+                      title: Text(_primaryText(current, item)),
+                      subtitle: Text(_secondaryText(current, item)),
+                      trailing: Row(
+                        children: [
+                          if (current.endpoint == "penjualan") ... // tombol struk
+                          if (current.updatable) ... // tombol edit
+                          if (current.deletable) ... // tombol hapus
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+        ),
+        if (_loading) const LinearProgressIndicator(),
+      ],
+    ),
+  );
+}
+```
+
+* Scaffold → struktur utama.
+* AppBar dengan `TabBar`.
+* FAB → tambah data (jika `creatable`).
+* Body → `ListView` berisi data, dengan `ListTile` per item.
+* Tombol aksi (edit/hapus/struk) sesuai hak resource.
+* Loading ditampilkan di bawah.
+
+---
+
+### Konfirmasi Delete
+
+```dart
+void _confirmDelete(ResourceConfig rc, dynamic id) {
+  showDialog(
+    ...
+  );
+}
+```
+
+* Tampilkan dialog konfirmasi sebelum delete.
+
+---
+
+### Text Helper
+
+```dart
+String _primaryText(ResourceConfig rc, Map<String, dynamic> item) { ... }
+String _secondaryText(ResourceConfig rc, Map<String, dynamic> item) { ... }
+```
+
+* Bikin teks **judul** (title) dan **subjudul** (subtitle) di `ListTile`.
+* Disesuaikan per resource biar lebih enak dibaca (contoh: `Pasien` → nama + no\_hp, `Obat` → nama + harga + stok).
+
+---
+
+## 🔑 Intinya
+
+* **Konfigurasi tabel** (resources + fields).
+* **UI otomatis** → 1 halaman bisa handle semua resource.
+* **CRUD API** → GET, POST, PUT, DELETE.
+* **Form dialog** dinamis.
+* **Tab** → navigasi antar resource.
+* **Struk** khusus untuk penjualan.
+
+---
+
+Mau aku bikinin **diagram alur data** (misalnya flow dari klik tombol → form → API → cache → UI) biar lebih gampang kamu visualisasikan?
